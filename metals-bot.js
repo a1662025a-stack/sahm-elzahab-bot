@@ -156,10 +156,10 @@ ${globalText || 'غير متاح'}
   try {
     let data;
     try {
-      data = await callGroqModel('llama-3.3-70b-versatile', prompt);
+      data = await callGroqModel('openai/gpt-oss-120b', prompt);
     } catch (firstErr) {
       if (String(firstErr.message).includes('404')) {
-        data = await callGroqModel('llama-3.1-8b-instant', prompt);
+        data = await callGroqModel('openai/gpt-oss-20b', prompt);
       } else {
         throw firstErr;
       }
