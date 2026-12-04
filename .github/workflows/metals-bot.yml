@@ -2,8 +2,8 @@ name: Daily Gold & Silver Card Bot
 
 on:
   schedule:
-    - cron: '0 6 * * *' # يعمل يومياً الساعة 06:00 UTC (8:00 صباحاً بتوقيت مصر)
-  workflow_dispatch: # يسمح لك بتشغيله يدوياً متى شئت من تبويب Actions
+    - cron: '0 6 * * *'
+  workflow_dispatch:
 
 jobs:
   publish-metals:
@@ -25,7 +25,7 @@ jobs:
           fc-cache -f
 
       - name: Install Dependencies
-        run: npm install sharp node-fetch
+        run: npm install sharp @resvg/resvg-js
 
       - name: Run Gold & Silver Bot
         env:
