@@ -1,3 +1,4 @@
+import { Resvg } from '@resvg/resvg-js';
 import sharp from 'sharp';
 
 const {
@@ -32,7 +33,6 @@ async function fetchSnippet(url) {
     clearTimeout(timer);
     if (!res.ok) return '';
     const html = await res.text();
-    // تنظيف وسوم HTML وأخذ نص مختصر لتقليل استهلاك التوكنز في Groq
     return html
       .replace(/<script[\s\S]*?<\/script>/gi, ' ')
       .replace(/<style[\s\S]*?<\/style>/gi, ' ')
@@ -47,15 +47,15 @@ async function fetchSnippet(url) {
 
 async function getMetalsPricesWithGroq() {
   const fallback = {
-    gold_ounce_usd: '$2,750.00',
-    silver_ounce_usd: '$31.50',
-    gold_pound_egp: 'ج.م 30,400',
-    gold_21_egp: 'ج.م 3,800',
-    silver_pound_egp: 'ج.م 430',
+    gold_ounce_usd: '$3,718.68',
+    silver_ounce_usd: '$42.50',
+    gold_21_egp: 'ج.م 5,637.21',
+    gold_pound_egp: 'ج.م 45,097',
+    silver_pound_egp: 'ج.م 520',
+    market_note: 'تحديث مباشر للذهب والفضة',
   };
 
   if (!GROQ_API_KEY) {
-    console.warn('GROQ_API_KEY غير موجود، سيتم استخدام القيم الافتراضية.');
     return fallback;
   }
 
@@ -65,12 +65,13 @@ async function getMetalsPricesWithGroq() {
   ]);
 
   const prompt = `
-استخرج الأسعار التالية بدقة من النص المرفق، وإذا لم يظهر سعر معين في النص فقدر أقرب رقم منطقي حديث بالعملة المطلوبة:
-1. سعر أونصة الذهب بالدولار (gold_ounce_usd) مثال: "$2,750.00"
-2. سعر أونصة الفضة بالدولار (silver_ounce_usd) مثال: "$31.50"
-3. سعر الجنيه الذهب بالجنيه المصري (gold_pound_egp) مثال: "ج.م 30,400"
-4. سعر جرام الذهب عيار 21 بالجنيه المصري (gold_21_egp) مثال: "ج.م 3,800"
-5. سعر الجنيه الفضة بالجنيه المصري (silver_pound_egp) مثال: "ج.م 430"
+استخرج الأسعار التالية من النص المرفق، وإذا لم يظهر سعر معين في النص فقدر أقرب رقم منطقي حديث بالعملة المطلوبة:
+1. gold_ounce_usd: سعر أونصة الذهب بالدولار مثل "$3,718.68"
+2. silver_ounce_usd: سعر أونصة الفضة بالدولار مثل "$42.50"
+3. gold_21_egp: سعر جرام الذهب عيار 21 بالجنيه المصري مثل "ج.م 5,637.21"
+4. gold_pound_egp: سعر الجنيه الذهب بالجنيه المصري مثل "ج.م 45,097"
+5. silver_pound_egp: سعر الجنيه الفضة بالجنيه المصري مثل "ج.م 520"
+6. market_note: عبارة قصيرة من 2 إلى 4 كلمات عن حالة السوق مثل "متابعة لحظية للسوق"
 
 أرجع النتيجة ككائن JSON فقط بدون أي شرح أو علامات markdown.
 
@@ -114,9 +115,10 @@ ${globalText || 'غير متاح'}
     return {
       gold_ounce_usd: parsed.gold_ounce_usd || fallback.gold_ounce_usd,
       silver_ounce_usd: parsed.silver_ounce_usd || fallback.silver_ounce_usd,
-      gold_pound_egp: parsed.gold_pound_egp || fallback.gold_pound_egp,
       gold_21_egp: parsed.gold_21_egp || fallback.gold_21_egp,
+      gold_pound_egp: parsed.gold_pound_egp || fallback.gold_pound_egp,
       silver_pound_egp: parsed.silver_pound_egp || fallback.silver_pound_egp,
+      market_note: parsed.market_note || fallback.market_note,
     };
   } catch (err) {
     console.error('خطأ أثناء جلب الأسعار من Groq:', err.message);
@@ -132,96 +134,174 @@ function escapeXml(str = '') {
     .replace(/"/g, '&quot;');
 }
 
+function buildBottomCardSvg({ x, y, w, h, title, value }) {
+  return `
+    <g>
+      <rect x="${x}" y="${y}" width="${w}" height="${h}" rx="18"
+            fill="#151e30" fill-opacity="0.92"
+            stroke="#c89d3c" stroke-opacity="0.32" stroke-width="1.5" />
+      <text x="${x + w - 24}" y="${y + 42}"
+            fill="#cbd5e1" font-size="21" font-weight="700"
+            font-family="Amiri, Noto Sans Arabic, sans-serif"
+            text-anchor="end">${escapeXml(title)}</text>
+      <text x="${x + w / 2}" y="${y + 98}"
+            fill="#fbbf24" font-size="31" font-weight="700"
+            font-family="Amiri, Noto Sans Arabic, sans-serif"
+            text-anchor="middle">${escapeXml(value)}</text>
+    </g>
+  `;
+}
+
 async function buildCardImage(prices, dateStr) {
   const width = 1280;
   const height = 720;
 
-  const boxes = [
-    { label: 'أونصة الذهب (USD)', value: prices.gold_ounce_usd, x: 660, y: 235 },
-    { label: 'عيار 21 ذهب (EGP)', value: prices.gold_21_egp, x: 110, y: 235 },
-    { label: 'أونصة الفضة (USD)', value: prices.silver_ounce_usd, x: 660, y: 345 },
-    { label: 'الجنيه الذهب (EGP)', value: prices.gold_pound_egp, x: 110, y: 345 },
-    { label: 'الجنيه الفضة (EGP)', value: prices.silver_pound_egp, x: 660, y: 455 },
+  // 3 كروت في الصف السفلي + كارتان في الوسط/اليسار لتوزيع العناصر الخمسة بتوازن بصري قريب من البطاقة المرجعية
+  const bottomCards = [
+    {
+      x: 84,
+      y: 435,
+      w: 350,
+      h: 132,
+      title: 'الجنيه الفضة (ج.م)',
+      value: prices.silver_pound_egp,
+    },
+    {
+      x: 465,
+      y: 435,
+      w: 350,
+      h: 132,
+      title: 'الجنيه الذهب (ج.م)',
+      value: prices.gold_pound_egp,
+    },
+    {
+      x: 846,
+      y: 435,
+      w: 350,
+      h: 132,
+      title: 'عيار 21 / جرام (ج.م)',
+      value: prices.gold_21_egp,
+    },
   ];
-
-  const boxesSvg = boxes
-    .map(
-      (b) => `
-      <g>
-        <rect x="${b.x}" y="${b.y}" width="510" height="82" rx="16"
-              fill="#1b2436" fill-opacity="0.85"
-              stroke="#334155" stroke-width="1.5" />
-        <text x="${b.x + 24}" y="${b.y + 50}"
-              fill="#fbbf24" font-size="28" font-weight="700"
-              font-family="Noto Sans Arabic, Amiri, sans-serif"
-              text-anchor="start">${escapeXml(b.value)}</text>
-        <text x="${b.x + 486}" y="${b.y + 50}"
-              fill="#f8fafc" font-size="25" font-weight="700"
-              font-family="Noto Sans Arabic, Amiri, sans-serif"
-              text-anchor="end">${escapeXml(b.label)}</text>
-      </g>
-    `
-    )
-    .join('\n');
 
   const svg = `
   <svg width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" xmlns="http://www.w3.org/2000/svg">
     <defs>
-      <linearGradient id="bgGrad" x1="0%" y1="100%" x2="100%" y2="0%">
-        <stop offset="0%" stop-color="#2b2419" />
-        <stop offset="40%" stop-color="#111724" />
-        <stop offset="100%" stop-color="#0b101b" />
-      </linearGradient>
+      <radialGradient id="bgGlow" cx="12%" cy="92%" r="75%">
+        <stop offset="0%" stop-color="#3a2d18" />
+        <stop offset="42%" stop-color="#111827" />
+        <stop offset="100%" stop-color="#0a0f1a" />
+      </radialGradient>
       <linearGradient id="goldBar" x1="0%" y1="0%" x2="0%" y2="100%">
-        <stop offset="0%" stop-color="#fbbf24" />
+        <stop offset="0%" stop-color="#fcd34d" />
         <stop offset="100%" stop-color="#d97706" />
+      </linearGradient>
+      <linearGradient id="ingotTop" x1="0%" y1="0%" x2="100%" y2="100%">
+        <stop offset="0%" stop-color="#fbbf24" />
+        <stop offset="100%" stop-color="#f59e0b" />
+      </linearGradient>
+      <linearGradient id="ingotSide" x1="0%" y1="0%" x2="0%" y2="100%">
+        <stop offset="0%" stop-color="#b45309" />
+        <stop offset="100%" stop-color="#78350f" />
       </linearGradient>
     </defs>
 
-    <!-- الخلفية الكحلية المائلة للذهبي في الأسفل يسار -->
-    <rect width="${width}" height="${height}" fill="url(#bgGrad)" />
+    <!-- الخلفية الداكنة مع توهج ذهبي في الأسفل يسار -->
+    <rect width="${width}" height="${height}" fill="url(#bgGlow)" />
 
-    <!-- الإطار الذهبي الخارجي -->
-    <rect x="42" y="34" width="${width - 84}" height="${height - 68}" rx="24"
+    <!-- الإطار الذهبي الخارجي الرفيع -->
+    <rect x="40" y="32" width="${width - 80}" height="${height - 64}" rx="24"
           fill="none" stroke="#c89d3c" stroke-opacity="0.55" stroke-width="2" />
 
-    <!-- شريط العنوان العلوي -->
-    <text x="90" y="102" fill="#94a3b8" font-size="22" font-weight="600"
-          font-family="Noto Sans Arabic, sans-serif">${escapeXml(dateStr)}</text>
+    <!-- الهيدر العلوي -->
+    <text x="86" y="96" fill="#94a3b8" font-size="22" font-weight="700"
+          font-family="Amiri, Noto Sans Arabic, sans-serif">${escapeXml(dateStr)}</text>
 
-    <text x="1150" y="102" fill="#e2e8f0" font-size="25" font-weight="700"
-          font-family="Noto Sans Arabic, Amiri, sans-serif" text-anchor="end">
-      نشرة الذهب والفضة | السوق العالمي والمصري
+    <text x="1152" y="96" fill="#e2e8f0" font-size="26" font-weight="700"
+          font-family="Amiri, Noto Sans Arabic, sans-serif" text-anchor="end">
+      سهم الذهب | أسعار الذهب والفضة
     </text>
-    <rect x="1166" y="74" width="6" height="34" rx="3" fill="url(#goldBar)" />
+    <rect x="1168" y="68" width="6" height="34" rx="3" fill="url(#goldBar)" />
 
     <!-- خط فاصل علوي -->
-    <line x1="90" y1="132" x2="${width - 90}" y2="132"
-          stroke="#c89d3c" stroke-opacity="0.3" stroke-width="1.5" />
+    <line x1="84" y1="126" x2="${width - 84}" y2="126"
+          stroke="#c89d3c" stroke-opacity="0.28" stroke-width="1.5" />
 
-    <!-- العنوان الفرعي -->
-    <text x="1170" y="192" fill="#f59e0b" font-size="34" font-weight="800"
-          font-family="Noto Sans Arabic, Amiri, sans-serif" text-anchor="end">
-      أسعار الذهب والفضة الآن
+    <!-- أيقونة سبائك هندسية بسيطة على اليسار -->
+    <g transform="translate(135, 175)">
+      <polygon points="75,0 135,24 75,48 15,24" fill="url(#ingotTop)" />
+      <polygon points="15,24 75,48 75,78 15,54" fill="url(#ingotSide)" />
+      <polygon points="75,48 135,24 135,54 75,78" fill="#92400e" />
+
+      <polygon points="35,76 95,100 35,124 -25,100" fill="url(#ingotTop)" />
+      <polygon points="-25,100 35,124 35,154 -25,130" fill="url(#ingotSide)" />
+      <polygon points="35,124 95,100 95,130 35,154" fill="#92400e" />
+
+      <polygon points="125,76 185,100 125,124 65,100" fill="url(#ingotTop)" />
+      <polygon points="65,100 125,124 125,154 65,130" fill="url(#ingotSide)" />
+      <polygon points="125,124 185,100 185,130 125,154" fill="#92400e" />
+    </g>
+
+    <!-- السعر الرئيسي البارز: أونصة الذهب بالدولار -->
+    <text x="1194" y="192" fill="#cbd5e1" font-size="24" font-weight="700"
+          font-family="Amiri, Noto Sans Arabic, sans-serif" text-anchor="end">
+      سعر أونصة الذهب عالمياً (دولار)
+    </text>
+    <text x="1194" y="262" fill="#fbbf24" font-size="56" font-weight="700"
+          font-family="Amiri, Noto Sans Arabic, sans-serif" text-anchor="end">
+      ${escapeXml(prices.gold_ounce_usd)}
     </text>
 
-    <!-- مربعات الأسعار -->
-    ${boxesSvg}
+    <!-- بطاقتان وسطيتان: حالة السوق + أونصة الفضة بالدولار -->
+    <rect x="380" y="302" width="380" height="72" rx="14"
+          fill="#162033" fill-opacity="0.9"
+          stroke="#475569" stroke-opacity="0.5" stroke-width="1.2" />
+    <text x="570" y="347" fill="#e2e8f0" font-size="24" font-weight="700"
+          font-family="Amiri, Noto Sans Arabic, sans-serif" text-anchor="middle">
+      ${escapeXml(prices.market_note)}
+    </text>
 
-    <!-- التذييل -->
-    <text x="${width / 2}" y="${height - 56}" fill="#eab308" font-size="22" font-weight="700"
-          font-family="Noto Sans Arabic, sans-serif" text-anchor="middle">
+    <rect x="782" y="302" width="414" height="72" rx="14"
+          fill="#261f14" fill-opacity="0.92"
+          stroke="#d97706" stroke-opacity="0.75" stroke-width="1.5" />
+    <text x="1174" y="347" fill="#e2e8f0" font-size="22" font-weight="700"
+          font-family="Amiri, Noto Sans Arabic, sans-serif" text-anchor="end">
+      أونصة الفضة:
+    </text>
+    <text x="804" y="348" fill="#fbbf24" font-size="28" font-weight="700"
+          font-family="Amiri, Noto Sans Arabic, sans-serif" text-anchor="start">
+      ${escapeXml(prices.silver_ounce_usd)}
+    </text>
+
+    <!-- الكروت الثلاثة السفلية -->
+    ${bottomCards.map(buildBottomCardSvg).join('\n')}
+
+    <!-- المعرف في الأسفل -->
+    <text x="${width / 2}" y="${height - 54}" fill="#e2e8f0" font-size="22" font-weight="700"
+          font-family="Amiri, Noto Sans Arabic, sans-serif" text-anchor="middle">
       @sahm_elzahab
     </text>
   </svg>
   `;
 
-  return sharp(Buffer.from(svg)).png().toBuffer();
+  const resvg = new Resvg(svg, {
+    font: {
+      loadSystemFonts: true,
+      defaultFontFamily: 'Amiri',
+      sansSerifFamily: 'Noto Sans Arabic',
+    },
+    fitTo: {
+      mode: 'width',
+      value: width,
+    },
+  });
+
+  const pngFromResvg = resvg.render().asPng();
+  return sharp(pngFromResvg).png().toBuffer();
 }
 
 async function sendToTelegram(imageBuffer, caption) {
   if (!TELEGRAM_BOT_TOKEN || !TELEGRAM_CHAT_ID) {
-    console.warn('بيانات تليجرام غير مكتملة، تم حفظ الصورة محلياً فقط باسم card.png');
     await sharp(imageBuffer).toFile('card.png');
     return;
   }
