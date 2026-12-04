@@ -1,8 +1,9 @@
-name: Daily Gold & Silver Card Bot
+name: Daily Gold & Silver Video Bot
 
 on:
   schedule:
-    - cron: '0 6 * * *'
+    # 07:00 AM, 12:00 PM, 03:00 PM Cairo time (UTC+2 -> 05:00, 10:00, 13:00 UTC)
+    - cron: '0 5,10,13 * * *'
   workflow_dispatch:
 
 jobs:
@@ -18,16 +19,19 @@ jobs:
         with:
           node-version: '20'
 
-      - name: Install Arabic Fonts
+      - name: Configure ES Module
+        run: echo '{"type":"module"}' > package.json
+
+      - name: Install Arabic Fonts & FFmpeg
         run: |
           sudo apt-get update
-          sudo apt-get install -y fonts-hosny-amiri fonts-noto-core fontconfig
+          sudo apt-get install -y fonts-hosny-amiri fonts-noto-core fontconfig ffmpeg
           fc-cache -f
 
       - name: Install Dependencies
         run: npm install sharp @resvg/resvg-js
 
-      - name: Run Gold & Silver Bot
+      - name: Run Gold & Silver Video Bot
         env:
           RUN_ONCE: 'true'
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
