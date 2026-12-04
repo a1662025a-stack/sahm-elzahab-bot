@@ -1,12 +1,5 @@
-import fs from 'node:fs/promises';
-import os from 'node:os';
-import path from 'node:path';
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
 import { Resvg } from '@resvg/resvg-js';
 import sharp from 'sharp';
-
-const execFileAsync = promisify(execFile);
 
 const {
   GROQ_API_KEY,
@@ -156,10 +149,10 @@ ${globalText || 'غير متاح'}
   try {
     let data;
     try {
-      data = await callGroqModel('openai/gpt-oss-120b', prompt);
+      data = await callGroqModel('llama-3.3-70b-versatile', prompt);
     } catch (firstErr) {
       if (String(firstErr.message).includes('404')) {
-        data = await callGroqModel('openai/gpt-oss-20b', prompt);
+        data = await callGroqModel('llama-3.1-8b-instant', prompt);
       } else {
         throw firstErr;
       }
@@ -210,7 +203,7 @@ function buildBottomCardSvg({ x, y, w, h, title, value }) {
   `;
 }
 
-async function buildCardImage(prices, headerLabel) {
+async function buildCardImage(prices, dateStr) {
   const width = 1280;
   const height = 720;
 
@@ -275,7 +268,7 @@ async function buildCardImage(prices, headerLabel) {
     </g>
 
     <text x="86" y="96" fill="#94a3b8" font-size="22" font-weight="700"
-          font-family="Amiri, Noto Sans Arabic, sans-serif">${escapeXml(headerLabel)}</text>
+          font-family="Amiri, Noto Sans Arabic, sans-serif">${escapeXml(dateStr)}</text>
 
     <text x="1152" y="96" fill="#e2e8f0" font-size="26" font-weight="700"
           font-family="Amiri, Noto Sans Arabic, sans-serif" text-anchor="end">
@@ -354,58 +347,9 @@ async function buildCardImage(prices, headerLabel) {
   return sharp(pngFromResvg).png().toBuffer();
 }
 
-async function buildMarketVideo(prices, dateStr) {
-  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'sahm-video-15s-'));
-
-  try {
-    // 3 مشاهد متتابعة (كل مشهد 5.4s مع انتقال 0.6s => 15.0 ثانية بالضبط)
-    const scene1 = await buildCardImage(prices, `${dateStr} • التحديث المباشر`);
-    const scene2 = await buildCardImage(prices, `${dateStr} • السوق العالمي والمحلي`);
-    const scene3 = await buildCardImage(prices, `${dateStr} • سهم الذهب`);
-
-    const img1Path = path.join(tmpDir, 'scene1.png');
-    const img2Path = path.join(tmpDir, 'scene2.png');
-    const img3Path = path.join(tmpDir, 'scene3.png');
-    const outVideoPath = path.join(tmpDir, 'sahm-elzahab-15s.mp4');
-
-    await Promise.all([
-      fs.writeFile(img1Path, scene1),
-      fs.writeFile(img2Path, scene2),
-      fs.writeFile(img3Path, scene3),
-    ]);
-
-    await execFileAsync('ffmpeg', [
-      '-y',
-      '-loop', '1', '-t', '5.4', '-i', img1Path,
-      '-loop', '1', '-t', '5.4', '-i', img2Path,
-      '-loop', '1', '-t', '5.4', '-i', img3Path,
-      '-filter_complex',
-      [
-        '[0:v]scale=1280:720,setsar=1,format=yuva420p[v0]',
-        '[1:v]scale=1280:720,setsar=1,format=yuva420p[v1]',
-        '[2:v]scale=1280:720,setsar=1,format=yuva420p[v2]',
-        '[v0][v1]xfade=transition=fade:duration=0.6:offset=4.8[x01]',
-        '[x01][v2]xfade=transition=fade:duration=0.6:offset=9.6,format=yuv420p[outv]',
-      ].join(';'),
-      '-map', '[outv]',
-      '-t', '15',
-      '-r', '25',
-      '-c:v', 'libx264',
-      '-preset', 'veryfast',
-      '-crf', '23',
-      '-movflags', '+faststart',
-      outVideoPath,
-    ]);
-
-    return await fs.readFile(outVideoPath);
-  } finally {
-    await fs.rm(tmpDir, { recursive: true, force: true });
-  }
-}
-
-async function sendVideoToTelegram(videoBuffer, captionText) {
+async function sendToTelegram(imageBuffer, captionText) {
   if (!TELEGRAM_BOT_TOKEN || !TELEGRAM_CHAT_ID) {
-    await fs.writeFile('sahm-elzahab-15s.mp4', videoBuffer);
+    await sharp(imageBuffer).toFile('card.png');
     return;
   }
 
@@ -413,35 +357,34 @@ async function sendVideoToTelegram(videoBuffer, captionText) {
   const formData = new FormData();
   formData.append('chat_id', TELEGRAM_CHAT_ID);
   formData.append('caption', safeCaption);
-  formData.append('supports_streaming', 'true');
   formData.append(
-    'video',
-    new Blob([videoBuffer], { type: 'video/mp4' }),
-    'sahm-elzahab-15s.mp4'
+    'photo',
+    new Blob([imageBuffer], { type: 'image/png' }),
+    'sahm-elzahab-card.png'
   );
 
   const res = await fetchWithRetry(
-    `https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendVideo`,
+    `https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendPhoto`,
     {
       method: 'POST',
       body: formData,
     },
     4,
-    30000
+    25000
   );
 
   const result = await res.json();
   if (!result.ok) {
-    throw new Error(`Telegram sendVideo error: ${JSON.stringify(result)}`);
+    throw new Error(`Telegram error: ${JSON.stringify(result)}`);
   }
 }
 
 async function main() {
   const dateStr = formatTodayDate();
   const data = await getMarketDataWithGroq(dateStr);
-  const videoBuffer = await buildMarketVideo(data, dateStr);
-  await sendVideoToTelegram(videoBuffer, data.market_post);
-  console.log('تم إنشاء فيديو 15 ثانية ونشر تقرير حركة السوق بنجاح.');
+  const imageBuffer = await buildCardImage(data, dateStr);
+  await sendToTelegram(imageBuffer, data.market_post);
+  console.log('تم إنشاء البطاقة ونشر تقرير حركة السوق بنجاح.');
 }
 
 main().catch((err) => {
