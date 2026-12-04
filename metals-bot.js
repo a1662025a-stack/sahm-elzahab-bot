@@ -19,18 +19,47 @@ function formatTodayDate() {
     .toUpperCase();
 }
 
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function fetchWithRetry(url, options = {}, retries = 4, timeoutMs = 20000) {
+  let lastError;
+  for (let attempt = 1; attempt <= retries; attempt++) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const res = await fetch(url, {
+        ...options,
+        signal: controller.signal,
+      });
+      clearTimeout(timer);
+      return res;
+    } catch (err) {
+      clearTimeout(timer);
+      lastError = err;
+      console.warn(`محاولة ${attempt} من ${retries} فشلت للرابط ${url}: ${err.message}`);
+      if (attempt < retries) {
+        await sleep(2000 * attempt);
+      }
+    }
+  }
+  throw lastError;
+}
+
 async function fetchSnippet(url) {
   try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 8000);
-    const res = await fetch(url, {
-      signal: controller.signal,
-      headers: {
-        'User-Agent':
-          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+    const res = await fetchWithRetry(
+      url,
+      {
+        headers: {
+          'User-Agent':
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+        },
       },
-    });
-    clearTimeout(timer);
+      2,
+      8000
+    );
     if (!res.ok) return '';
     const html = await res.text();
     return html
@@ -43,6 +72,37 @@ async function fetchSnippet(url) {
   } catch {
     return '';
   }
+}
+
+async function callGroqModel(model, prompt) {
+  const res = await fetchWithRetry(
+    'https://api.groq.com/openai/v1/chat/completions',
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${GROQ_API_KEY}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        model,
+        temperature: 0.2,
+        messages: [
+          {
+            role: 'system',
+            content: 'أنت محلل ومعد تقارير سوق معادن يخرج النتيجة بصيغة JSON فقط.',
+          },
+          { role: 'user', content: prompt },
+        ],
+      }),
+    },
+    3,
+    20000
+  );
+
+  if (!res.ok) {
+    throw new Error(`Groq API error: ${res.status}`);
+  }
+  return res.json();
 }
 
 async function getMarketDataWithGroq(dateStr) {
@@ -87,30 +147,17 @@ ${globalText || 'غير متاح'}
 `.trim();
 
   try {
-    const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${GROQ_API_KEY}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        model: 'llama-3.3-70b-versatile',
-        temperature: 0.2,
-        messages: [
-          {
-            role: 'system',
-            content: 'أنت محلل ومعد تقارير سوق معادن يخرج النتيجة بصيغة JSON فقط.',
-          },
-          { role: 'user', content: prompt },
-        ],
-      }),
-    });
-
-    if (!res.ok) {
-      throw new Error(`Groq API error: ${res.status}`);
+    let data;
+    try {
+      data = await callGroqModel('llama-3.3-70b-versatile', prompt);
+    } catch (firstErr) {
+      if (String(firstErr.message).includes('404')) {
+        data = await callGroqModel('llama-3.1-8b-instant', prompt);
+      } else {
+        throw firstErr;
+      }
     }
 
-    const data = await res.json();
     const rawContent = data?.choices?.[0]?.message?.content || '';
     const jsonMatch = rawContent.match(/\{[\s\S]*\}/);
     if (!jsonMatch) return fallback;
@@ -209,21 +256,17 @@ async function buildCardImage(prices, dateStr) {
       </linearGradient>
     </defs>
 
-    <!-- الخلفية الداكنة مع توهج ذهبي في الأسفل يسار -->
     <rect width="${width}" height="${height}" fill="url(#bgGlow)" />
 
-    <!-- الإطار الذهبي الخارجي الرفيع -->
     <rect x="40" y="32" width="${width - 80}" height="${height - 64}" rx="24"
           fill="none" stroke="#c89d3c" stroke-opacity="0.55" stroke-width="2" />
 
-    <!-- علامة مائية خفيفة باسم سهم الذهب -->
     <g transform="translate(640, 360) rotate(-22)" opacity="0.065">
       <text x="0" y="0" fill="#fbbf24" font-size="112" font-weight="700"
             font-family="Amiri, Noto Sans Arabic, sans-serif"
             text-anchor="middle">سهم الذهب</text>
     </g>
 
-    <!-- الهيدر العلوي -->
     <text x="86" y="96" fill="#94a3b8" font-size="22" font-weight="700"
           font-family="Amiri, Noto Sans Arabic, sans-serif">${escapeXml(dateStr)}</text>
 
@@ -233,11 +276,9 @@ async function buildCardImage(prices, dateStr) {
     </text>
     <rect x="1168" y="68" width="6" height="34" rx="3" fill="url(#goldBar)" />
 
-    <!-- خط فاصل علوي -->
     <line x1="84" y1="126" x2="${width - 84}" y2="126"
           stroke="#c89d3c" stroke-opacity="0.28" stroke-width="1.5" />
 
-    <!-- أيقونة سبائك هندسية على اليسار -->
     <g transform="translate(135, 175)">
       <polygon points="75,0 135,24 75,48 15,24" fill="url(#ingotTop)" />
       <polygon points="15,24 75,48 75,78 15,54" fill="url(#ingotSide)" />
@@ -252,7 +293,6 @@ async function buildCardImage(prices, dateStr) {
       <polygon points="125,124 185,100 185,130 125,154" fill="#92400e" />
     </g>
 
-    <!-- السعر الرئيسي البارز: أونصة الذهب بالدولار -->
     <text x="1194" y="192" fill="#cbd5e1" font-size="24" font-weight="700"
           font-family="Amiri, Noto Sans Arabic, sans-serif" text-anchor="end">
       سعر أونصة الذهب عالمياً (دولار)
@@ -262,7 +302,6 @@ async function buildCardImage(prices, dateStr) {
       ${escapeXml(prices.gold_ounce_usd)}
     </text>
 
-    <!-- بطاقة تحديث مباشر تطبيق سهم الذهب + بطاقة أونصة الفضة -->
     <rect x="380" y="302" width="380" height="72" rx="14"
           fill="#162033" fill-opacity="0.92"
           stroke="#475569" stroke-opacity="0.55" stroke-width="1.2" />
@@ -283,10 +322,8 @@ async function buildCardImage(prices, dateStr) {
       ${escapeXml(prices.silver_ounce_usd)}
     </text>
 
-    <!-- الكروت الثلاثة السفلية -->
     ${bottomCards.map(buildBottomCardSvg).join('\n')}
 
-    <!-- سطر المعرف والروابط الواضح أسفل البطاقة -->
     <text x="${width / 2}" y="${height - 56}" fill="#e2e8f0" font-size="20" font-weight="700"
           font-family="Amiri, Noto Sans Arabic, sans-serif" text-anchor="middle">
       يوتيوب وتيليجرام: @sahm_elzahab  |  واتساب: سهم الذهب  |  nexorastudio-eg.com
@@ -326,12 +363,14 @@ async function sendToTelegram(imageBuffer, captionText) {
     'sahm-elzahab-card.png'
   );
 
-  const res = await fetch(
+  const res = await fetchWithRetry(
     `https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendPhoto`,
     {
       method: 'POST',
       body: formData,
-    }
+    },
+    4,
+    25000
   );
 
   const result = await res.json();
