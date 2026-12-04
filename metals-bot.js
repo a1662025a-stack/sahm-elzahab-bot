@@ -45,14 +45,18 @@ async function fetchSnippet(url) {
   }
 }
 
-async function getMetalsPricesWithGroq() {
+async function getMarketDataWithGroq(dateStr) {
   const fallback = {
     gold_ounce_usd: '$3,718.68',
     silver_ounce_usd: '$42.50',
     gold_21_egp: 'ج.م 5,637.21',
     gold_pound_egp: 'ج.م 45,097',
     silver_pound_egp: 'ج.م 520',
-    market_note: 'تحديث مباشر للذهب والفضة',
+    market_post:
+      `📊 تحديث مباشر تطبيق سهم الذهب (${dateStr})\n\n` +
+      `تشهد أسواق الذهب والفضة متابعة مستمرة مع تحركات الأونصة عالمياً وتفاعل التسعير المحلي في مصر. يُنصح بمتابعة فروق الأسعار بين السوق العالمي والمحلي قبل اتخاذ قرارات الشراء أو البيع.\n\n` +
+      `🌐 الموقع: nexorastudio-eg.com\n` +
+      `📢 تيليجرام ويوتيوب: @sahm_elzahab`,
   };
 
   if (!GROQ_API_KEY) {
@@ -65,13 +69,13 @@ async function getMetalsPricesWithGroq() {
   ]);
 
   const prompt = `
-استخرج الأسعار التالية من النص المرفق، وإذا لم يظهر سعر معين في النص فقدر أقرب رقم منطقي حديث بالعملة المطلوبة:
+استخرج الأسعار التالية من النص المرفق، وإذا لم يظهر سعر معين في النص فقدر أقرب رقم منطقي حديث بالعملة المطلوبة، واكتب أيضاً منشوراً قصيراً ومهنياً باللغة العربية يوضح حركة الأسواق العالمية والمصرية للذهب والفضة:
 1. gold_ounce_usd: سعر أونصة الذهب بالدولار مثل "$3,718.68"
 2. silver_ounce_usd: سعر أونصة الفضة بالدولار مثل "$42.50"
 3. gold_21_egp: سعر جرام الذهب عيار 21 بالجنيه المصري مثل "ج.م 5,637.21"
 4. gold_pound_egp: سعر الجنيه الذهب بالجنيه المصري مثل "ج.م 45,097"
 5. silver_pound_egp: سعر الجنيه الفضة بالجنيه المصري مثل "ج.م 520"
-6. market_note: عبارة قصيرة من 2 إلى 4 كلمات عن حالة السوق مثل "متابعة لحظية للسوق"
+6. market_post: منشور قصير (من 4 إلى 6 أسطر) يوضح حركة الأسواق للذهب والفضة عالمياً ومحلياً في مصر بتاريخ ${dateStr} بأسلوب إخباري واضح دون مبالغة أو وعود استثمارية.
 
 أرجع النتيجة ككائن JSON فقط بدون أي شرح أو علامات markdown.
 
@@ -91,11 +95,11 @@ ${globalText || 'غير متاح'}
       },
       body: JSON.stringify({
         model: 'llama-3.3-70b-versatile',
-        temperature: 0.1,
+        temperature: 0.2,
         messages: [
           {
             role: 'system',
-            content: 'أنت مساعد دقيق يخرج بيانات مالية بصيغة JSON فقط.',
+            content: 'أنت محلل ومعد تقارير سوق معادن يخرج النتيجة بصيغة JSON فقط.',
           },
           { role: 'user', content: prompt },
         ],
@@ -118,10 +122,10 @@ ${globalText || 'غير متاح'}
       gold_21_egp: parsed.gold_21_egp || fallback.gold_21_egp,
       gold_pound_egp: parsed.gold_pound_egp || fallback.gold_pound_egp,
       silver_pound_egp: parsed.silver_pound_egp || fallback.silver_pound_egp,
-      market_note: parsed.market_note || fallback.market_note,
+      market_post: parsed.market_post || fallback.market_post,
     };
   } catch (err) {
-    console.error('خطأ أثناء جلب الأسعار من Groq:', err.message);
+    console.error('خطأ أثناء جلب البيانات من Groq:', err.message);
     return fallback;
   }
 }
@@ -139,7 +143,7 @@ function buildBottomCardSvg({ x, y, w, h, title, value }) {
     <g>
       <rect x="${x}" y="${y}" width="${w}" height="${h}" rx="18"
             fill="#151e30" fill-opacity="0.92"
-            stroke="#c89d3c" stroke-opacity="0.32" stroke-width="1.5" />
+            stroke="#c89d3c" stroke-opacity="0.35" stroke-width="1.5" />
       <text x="${x + w - 24}" y="${y + 42}"
             fill="#cbd5e1" font-size="21" font-weight="700"
             font-family="Amiri, Noto Sans Arabic, sans-serif"
@@ -156,29 +160,28 @@ async function buildCardImage(prices, dateStr) {
   const width = 1280;
   const height = 720;
 
-  // 3 كروت في الصف السفلي + كارتان في الوسط/اليسار لتوزيع العناصر الخمسة بتوازن بصري قريب من البطاقة المرجعية
   const bottomCards = [
     {
       x: 84,
-      y: 435,
+      y: 432,
       w: 350,
-      h: 132,
+      h: 130,
       title: 'الجنيه الفضة (ج.م)',
       value: prices.silver_pound_egp,
     },
     {
       x: 465,
-      y: 435,
+      y: 432,
       w: 350,
-      h: 132,
+      h: 130,
       title: 'الجنيه الذهب (ج.م)',
       value: prices.gold_pound_egp,
     },
     {
       x: 846,
-      y: 435,
+      y: 432,
       w: 350,
-      h: 132,
+      h: 130,
       title: 'عيار 21 / جرام (ج.م)',
       value: prices.gold_21_egp,
     },
@@ -213,6 +216,13 @@ async function buildCardImage(prices, dateStr) {
     <rect x="40" y="32" width="${width - 80}" height="${height - 64}" rx="24"
           fill="none" stroke="#c89d3c" stroke-opacity="0.55" stroke-width="2" />
 
+    <!-- علامة مائية خفيفة باسم سهم الذهب -->
+    <g transform="translate(640, 360) rotate(-22)" opacity="0.065">
+      <text x="0" y="0" fill="#fbbf24" font-size="112" font-weight="700"
+            font-family="Amiri, Noto Sans Arabic, sans-serif"
+            text-anchor="middle">سهم الذهب</text>
+    </g>
+
     <!-- الهيدر العلوي -->
     <text x="86" y="96" fill="#94a3b8" font-size="22" font-weight="700"
           font-family="Amiri, Noto Sans Arabic, sans-serif">${escapeXml(dateStr)}</text>
@@ -227,7 +237,7 @@ async function buildCardImage(prices, dateStr) {
     <line x1="84" y1="126" x2="${width - 84}" y2="126"
           stroke="#c89d3c" stroke-opacity="0.28" stroke-width="1.5" />
 
-    <!-- أيقونة سبائك هندسية بسيطة على اليسار -->
+    <!-- أيقونة سبائك هندسية على اليسار -->
     <g transform="translate(135, 175)">
       <polygon points="75,0 135,24 75,48 15,24" fill="url(#ingotTop)" />
       <polygon points="15,24 75,48 75,78 15,54" fill="url(#ingotSide)" />
@@ -252,13 +262,13 @@ async function buildCardImage(prices, dateStr) {
       ${escapeXml(prices.gold_ounce_usd)}
     </text>
 
-    <!-- بطاقتان وسطيتان: حالة السوق + أونصة الفضة بالدولار -->
+    <!-- بطاقة تحديث مباشر تطبيق سهم الذهب + بطاقة أونصة الفضة -->
     <rect x="380" y="302" width="380" height="72" rx="14"
-          fill="#162033" fill-opacity="0.9"
-          stroke="#475569" stroke-opacity="0.5" stroke-width="1.2" />
-    <text x="570" y="347" fill="#e2e8f0" font-size="24" font-weight="700"
+          fill="#162033" fill-opacity="0.92"
+          stroke="#475569" stroke-opacity="0.55" stroke-width="1.2" />
+    <text x="570" y="347" fill="#e2e8f0" font-size="22" font-weight="700"
           font-family="Amiri, Noto Sans Arabic, sans-serif" text-anchor="middle">
-      ${escapeXml(prices.market_note)}
+      تحديث مباشر تطبيق سهم الذهب
     </text>
 
     <rect x="782" y="302" width="414" height="72" rx="14"
@@ -276,10 +286,10 @@ async function buildCardImage(prices, dateStr) {
     <!-- الكروت الثلاثة السفلية -->
     ${bottomCards.map(buildBottomCardSvg).join('\n')}
 
-    <!-- المعرف في الأسفل -->
-    <text x="${width / 2}" y="${height - 54}" fill="#e2e8f0" font-size="22" font-weight="700"
+    <!-- سطر المعرف والروابط الواضح أسفل البطاقة -->
+    <text x="${width / 2}" y="${height - 56}" fill="#e2e8f0" font-size="20" font-weight="700"
           font-family="Amiri, Noto Sans Arabic, sans-serif" text-anchor="middle">
-      @sahm_elzahab
+      يوتيوب وتيليجرام: @sahm_elzahab  |  واتساب: سهم الذهب  |  nexorastudio-eg.com
     </text>
   </svg>
   `;
@@ -300,19 +310,20 @@ async function buildCardImage(prices, dateStr) {
   return sharp(pngFromResvg).png().toBuffer();
 }
 
-async function sendToTelegram(imageBuffer, caption) {
+async function sendToTelegram(imageBuffer, captionText) {
   if (!TELEGRAM_BOT_TOKEN || !TELEGRAM_CHAT_ID) {
     await sharp(imageBuffer).toFile('card.png');
     return;
   }
 
+  const safeCaption = String(captionText || '').slice(0, 1020);
   const formData = new FormData();
   formData.append('chat_id', TELEGRAM_CHAT_ID);
-  formData.append('caption', caption);
+  formData.append('caption', safeCaption);
   formData.append(
     'photo',
     new Blob([imageBuffer], { type: 'image/png' }),
-    'metals-card.png'
+    'sahm-elzahab-card.png'
   );
 
   const res = await fetch(
@@ -331,13 +342,10 @@ async function sendToTelegram(imageBuffer, caption) {
 
 async function main() {
   const dateStr = formatTodayDate();
-  const prices = await getMetalsPricesWithGroq();
-  const imageBuffer = await buildCardImage(prices, dateStr);
-  await sendToTelegram(
-    imageBuffer,
-    `📊 نشرة أسعار الذهب والفضة — ${dateStr}`
-  );
-  console.log('تم إنشاء البطاقة وإرسالها بنجاح.');
+  const data = await getMarketDataWithGroq(dateStr);
+  const imageBuffer = await buildCardImage(data, dateStr);
+  await sendToTelegram(imageBuffer, data.market_post);
+  console.log('تم إنشاء البطاقة ونشر تقرير حركة السوق بنجاح.');
 }
 
 main().catch((err) => {
