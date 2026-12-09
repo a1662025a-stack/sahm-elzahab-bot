@@ -47,29 +47,66 @@ async function fetchWithRetry(url, options = {}, retries = 4, timeoutMs = 20000)
   throw lastError;
 }
 
-async function fetchSnippet(url) {
+function extractRelevantSections(cleanText, keywords = [], maxLength = 7000) {
+  if (!cleanText) return '';
+  if (cleanText.length <= maxLength) return cleanText;
+
+  const chunks = [];
+  const lower = cleanText.toLowerCase();
+
+  for (const kw of keywords) {
+    const target = kw.toLowerCase();
+    let idx = lower.indexOf(target);
+    let hits = 0;
+    while (idx !== -1 && hits < 3) {
+      const start = Math.max(0, idx - 400);
+      const end = Math.min(cleanText.length, idx + 900);
+      chunks.push(cleanText.slice(start, end));
+      hits++;
+      idx = lower.indexOf(target, idx + target.length);
+    }
+  }
+
+  if (chunks.length === 0) {
+    return cleanText.slice(0, maxLength);
+  }
+
+  const merged = chunks.join('\n---\n');
+  return merged.slice(0, maxLength);
+}
+
+async function fetchSnippet(url, keywords = []) {
   try {
     const res = await fetchWithRetry(
       url,
       {
         headers: {
           'User-Agent':
-            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+          'Accept-Language': 'ar,en-US;q=0.9,en;q=0.8',
+          'Cache-Control': 'no-cache',
         },
       },
       2,
-      8000
+      10000
     );
-    if (!res.ok) return '';
+    if (!res.ok) {
+      console.warn(`استجابة غير ناجحة (${res.status}) من ${url}`);
+      return '';
+    }
     const html = await res.text();
-    return html
+    const text = html
       .replace(/<script[\s\S]*?<\/script>/gi, ' ')
       .replace(/<style[\s\S]*?<\/style>/gi, ' ')
       .replace(/<[^>]+>/g, ' ')
+      .replace(/&nbsp;/gi, ' ')
+      .replace(/&amp;/gi, '&')
       .replace(/\s+/g, ' ')
-      .trim()
-      .slice(0, 4500);
-  } catch {
+      .trim();
+
+    return extractRelevantSections(text, keywords, 7000);
+  } catch (err) {
+    console.warn(`تعذر جلب البيانات من ${url}: ${err.message}`);
     return '';
   }
 }
@@ -85,32 +122,35 @@ async function callGroqModel(model, prompt) {
       },
       body: JSON.stringify({
         model,
-        temperature: 0.2,
+        temperature: 0.1,
         messages: [
           {
             role: 'system',
-            content: 'أنت محلل ومعد تقارير سوق معادن يخرج النتيجة بصيغة JSON فقط.',
+            content:
+              'أنت محلل ومعد تقارير سوق معادن دقيق. استخرج الأسعار من النص المرفق فقط دون اختراع أرقام عندما يكون النص واضحاً، وأخرج النتيجة بصيغة JSON فقط.',
           },
           { role: 'user', content: prompt },
         ],
       }),
     },
     3,
-    20000
+    25000
   );
 
   if (!res.ok) {
-    throw new Error(`Groq API error: ${res.status}`);
+    const errBody = await res.text().catch(() => '');
+    throw new Error(`Groq API error (${model}): ${res.status} - ${errBody.slice(0, 200)}`);
   }
   return res.json();
 }
 
-async function getMarketDataWithGroq(dateStr) {
-  const fallback = {
-    gold_ounce_usd: '$3,718.68',
+function buildFallbackData(dateStr) {
+  return {
+    source_used: 'fallback',
+    gold_ounce_usd: '$3,756.51',
     silver_ounce_usd: '$42.50',
-    gold_21_egp: 'ج.م 5,637.21',
-    gold_pound_egp: 'ج.م 45,097',
+    gold_21_egp: 'ج.م 5,940',
+    gold_pound_egp: 'ج.م 47,520',
     silver_pound_egp: 'ج.م 520',
     market_post:
       `📊 تحديث مباشر تطبيق سهم الذهب (${dateStr})\n\n` +
@@ -118,26 +158,46 @@ async function getMarketDataWithGroq(dateStr) {
       `🌐 الموقع: nexorastudio-eg.com\n` +
       `📢 تيليجرام ويوتيوب: @sahm_elzahab`,
   };
+}
+
+async function getMarketDataWithGroq(dateStr) {
+  const fallback = buildFallbackData(dateStr);
 
   if (!GROQ_API_KEY) {
+    console.warn('GROQ_API_KEY غير مضبوط؛ سيتم استخدام البيانات الاحتياطية.');
     return fallback;
   }
 
   const [egText, globalText] = await Promise.all([
-    fetchSnippet('https://market.isagha.com/prices'),
-    fetchSnippet('https://www.bullionvault.com/gold-price-chart.do'),
+    fetchSnippet('https://market.isagha.com/prices', [
+      'عيار 21',
+      '21K',
+      'جنيه ذهب',
+      'أوقية الذهب',
+      'فضة',
+      'ج.م',
+    ]),
+    fetchSnippet('https://www.bullionvault.com/gold-price-chart.do', [
+      'ounce',
+      'gold',
+      'silver',
+      '$',
+      'price',
+    ]),
   ]);
 
   const prompt = `
-استخرج الأسعار التالية من النص المرفق، وإذا لم يظهر سعر معين في النص فقدر أقرب رقم منطقي حديث بالعملة المطلوبة، واكتب أيضاً منشوراً قصيراً ومهنياً باللغة العربية يوضح حركة الأسواق العالمية والمصرية للذهب والفضة:
-1. gold_ounce_usd: سعر أونصة الذهب بالدولار مثل "$3,718.68"
-2. silver_ounce_usd: سعر أونصة الفضة بالدولار مثل "$42.50"
-3. gold_21_egp: سعر جرام الذهب عيار 21 بالجنيه المصري مثل "ج.م 5,637.21"
-4. gold_pound_egp: سعر الجنيه الذهب بالجنيه المصري مثل "ج.م 45,097"
-5. silver_pound_egp: سعر الجنيه الفضة بالجنيه المصري مثل "ج.م 520"
-6. market_post: منشور قصير (من 4 إلى 6 أسطر) يوضح حركة الأسواق للذهب والفضة عالمياً ومحلياً في مصر بتاريخ ${dateStr} بأسلوب إخباري واضح دون مبالغة أو وعود استثمارية.
+تاريخ اليوم: ${dateStr}
 
-أرجع النتيجة ككائن JSON فقط بدون أي شرح أو علامات markdown.
+استخرج الأسعار التالية من النصوص المرفقة بدقة قدر الإمكان، واكتب منشوراً قصيراً ومهنياً باللغة العربية يوضح حركة الأسواق العالمية والمصرية للذهب والفضة:
+1. gold_ounce_usd: سعر أونصة الذهب بالدولار مثل "$3,756.51"
+2. silver_ounce_usd: سعر أونصة الفضة بالدولار مثل "$42.50"
+3. gold_21_egp: سعر جرام الذهب عيار 21 بالجنيه المصري مثل "ج.م 5,940"
+4. gold_pound_egp: سعر الجنيه الذهب بالجنيه المصري مثل "ج.م 47,520"
+5. silver_pound_egp: سعر الجنيه الفضة بالجنيه المصري (إذا لم يذكر صراحة فاحسبه منطقياً من سعر جرام الفضة أو اترك قيمة تقديرية واضحة مثل "ج.م 520")
+6. market_post: منشور قصير (من 4 إلى 6 أسطر) يوضح حركة الأسواق للذهب والفضة عالمياً ومحلياً في مصر بتاريخ ${dateStr} بأسلوب إخباري واضح دون مبالغة أو وعود استثمارية، واختمه بسطر للموقع nexorastudio-eg.com والقناة @sahm_elzahab.
+
+أرجع النتيجة ككائن JSON فقط بدون أي شرح أو علامات \`\`\`json أو markdown.
 
 نص الأسعار المحلية:
 ${egText || 'غير متاح'}
@@ -146,35 +206,53 @@ ${egText || 'غير متاح'}
 ${globalText || 'غير متاح'}
 `.trim();
 
-  try {
-    let data;
+  const modelsToTry = [
+    'openai/gpt-oss-120b',
+    'qwen/qwen3-32b',
+    'llama-3.3-70b-versatile',
+    'llama-3.1-8b-instant',
+  ];
+
+  for (const model of modelsToTry) {
     try {
-      data = await callGroqModel('llama-3.3-70b-versatile', prompt);
-    } catch (firstErr) {
-      if (String(firstErr.message).includes('404')) {
-        data = await callGroqModel('llama-3.1-8b-instant', prompt);
-      } else {
-        throw firstErr;
+      const data = await callGroqModel(model, prompt);
+      const rawContent = data?.choices?.[0]?.message?.content || '';
+      const cleanedContent = rawContent.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+      const jsonMatch = cleanedContent.match(/\{[\s\S]*\}/);
+      if (!jsonMatch) {
+        console.warn(`النموذج ${model} لم يرجع JSON صالحاً.`);
+        continue;
       }
+
+      const parsed = JSON.parse(jsonMatch[0]);
+      const result = {
+        source_used: `groq:${model}`,
+        gold_ounce_usd: parsed.gold_ounce_usd || fallback.gold_ounce_usd,
+        silver_ounce_usd: parsed.silver_ounce_usd || fallback.silver_ounce_usd,
+        gold_21_egp: parsed.gold_21_egp || fallback.gold_21_egp,
+        gold_pound_egp: parsed.gold_pound_egp || fallback.gold_pound_egp,
+        silver_pound_egp: parsed.silver_pound_egp || fallback.silver_pound_egp,
+        market_post: parsed.market_post || fallback.market_post,
+      };
+
+      console.log('تم استخراج الأسعار بنجاح:', {
+        model,
+        dateStr,
+        gold_ounce_usd: result.gold_ounce_usd,
+        silver_ounce_usd: result.silver_ounce_usd,
+        gold_21_egp: result.gold_21_egp,
+        gold_pound_egp: result.gold_pound_egp,
+        silver_pound_egp: result.silver_pound_egp,
+      });
+
+      return result;
+    } catch (err) {
+      console.warn(`فشل النموذج ${model}: ${err.message}`);
     }
-
-    const rawContent = data?.choices?.[0]?.message?.content || '';
-    const jsonMatch = rawContent.match(/\{[\s\S]*\}/);
-    if (!jsonMatch) return fallback;
-
-    const parsed = JSON.parse(jsonMatch[0]);
-    return {
-      gold_ounce_usd: parsed.gold_ounce_usd || fallback.gold_ounce_usd,
-      silver_ounce_usd: parsed.silver_ounce_usd || fallback.silver_ounce_usd,
-      gold_21_egp: parsed.gold_21_egp || fallback.gold_21_egp,
-      gold_pound_egp: parsed.gold_pound_egp || fallback.gold_pound_egp,
-      silver_pound_egp: parsed.silver_pound_egp || fallback.silver_pound_egp,
-      market_post: parsed.market_post || fallback.market_post,
-    };
-  } catch (err) {
-    console.error('خطأ أثناء جلب البيانات من Groq:', err.message);
-    return fallback;
   }
+
+  console.warn('فشلت جميع محاولات Groq؛ سيتم استخدام البيانات الاحتياطية.');
+  return fallback;
 }
 
 function escapeXml(str = '') {
@@ -384,7 +462,7 @@ async function main() {
   const data = await getMarketDataWithGroq(dateStr);
   const imageBuffer = await buildCardImage(data, dateStr);
   await sendToTelegram(imageBuffer, data.market_post);
-  console.log('تم إنشاء البطاقة ونشر تقرير حركة السوق بنجاح.');
+  console.log(`تم إنشاء البطاقة ونشر تقرير حركة السوق بنجاح (${data.source_used}).`);
 }
 
 main().catch((err) => {
